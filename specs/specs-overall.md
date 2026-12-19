@@ -2,8 +2,8 @@
 ## Interactive Multi-Modal Logistics Scenario Simulation & Discrete Optimization Engine
 
 > **Project Lead & Author**: Muhammad Hanif Rafli (Hanif)  
-> **Status**: Active Architectural Specification (Version 1.0)  
-> **Historical Notes**: Migrated from `docs/old-specs/Specs.txt`  
+> **Status**: Active Architectural Specification (Version 1.1)  
+> **Historical Notes**: Migrated from `docs/old-specs/Specs.txt`; updated with Self-Hosted Infrastructure, PostgreSQL Persistence, Linux Ops & CI/CD  
 > **Author Portfolio Reference**: [Hanif's Technical Post](https://sinnaungih.vercel.app/post/DUGR5M206gOrZhUFGGNv)
 
 ---
@@ -128,7 +128,7 @@ graph TD
 
 ## 5. Software Architecture & Technology Stack
 
-To ensure professional portfolio demonstration and rapid stakeholder review, ScenariGo is architected as a lightweight, modular web application:
+ScenariGo is architected as a modular, environment-agnostic full-stack web application that runs identically across local development (`localhost`), managed PaaS deployments (Render / Vercel), and self-hosted Linux servers (Ubuntu WSL2 or Cloud VM via Docker Compose + Nginx):
 
 ```mermaid
 graph LR
@@ -136,38 +136,53 @@ graph LR
         UI["Vite + React (TypeScript) + Tailwind CSS"]
         MAP["Map Component (React-Leaflet / OpenStreetMap Tiles)"]
         CSV["Drag-and-Drop CSV Ingestion Parser"]
-        SANDBOX["Scenario 'What-If' Parameter Controls"]
+        SANDBOX["Scenario 'What-If' & Organization Console"]
     end
 
-    subgraph ApiTier ["Application API Surface"]
-        FASTAPI["FastAPI Python Service (Port 8000)"]
-        SCHEMAS["Pydantic Data Contracts & Validation"]
+    subgraph EdgeTier ["Reverse Proxy & Edge Tier"]
+        NGINX["Nginx Container (:80 -> Host :8088 local / :80 VM)"]
+        LOGS["Structured JSON Access Logs + Error Logs"]
+    end
+
+    subgraph ApiTier ["Application API Surface (Private Network)"]
+        FASTAPI["FastAPI Python Service (:8000)"]
+        SCHEMAS["Pydantic Data Contracts & Live /health Probe"]
+    end
+
+    subgraph DataTier ["Persistence Layer (Dual-Driver)"]
+        POSTGRES["PostgreSQL 16 (DATABASE_URL, Private :5432)"]
+        SQLITE["SQLite Fallback (Local Dev & Unit Tests)"]
     end
 
     subgraph EngineTier ["Algorithmic Optimization Core"]
-        GLOBAL["Global Feasibility Checker"]
-        TOPO["Subgraph Reachability Partition (BFS/Dijkstra)"]
-        FLOW["Ford-Fulkerson Network Flow Engine"]
-        ROUTER["Fleet Range & Budget Calculator"]
+        GLOBAL["Stage 1: Global Feasibility Checker"]
+        TOPO["Stage 2: Subgraph Reachability Partition"]
+        FLOW["Stage 3: Ford-Fulkerson Network Flow Engine"]
+        ROUTER["Stage 4: Fleet Range & Budget Calculator"]
     end
 
-    UI <--> FASTAPI
-    MAP <--> FASTAPI
-    CSV --> FASTAPI
+    ClientTier <-->|"Same-Origin HTTP"| NGINX
+    NGINX -->|"JSON + Error Logs"| LOGS
+    NGINX <-->|"/api/*, /health, /docs"| FASTAPI
     FASTAPI <--> SCHEMAS
     FASTAPI <--> EngineTier
+    FASTAPI <--> POSTGRES
+    FASTAPI -.->|"When DATABASE_URL unset"| SQLITE
 ```
 
 ### 5.1 Technology Selection Justification
 
 | Component | Selected Stack | Architectural Justification |
 | :--- | :--- | :--- |
-| **Frontend Framework** | **Vite + React + TypeScript** | High responsiveness, zero-install instant browser load, static typing. |
-| **Map Rendering** | **React-Leaflet (`Leaflet.js`)** | Lightweight, open-source, uses standard OpenStreetMap tiles, renders GeoJSON country shapes and custom markers with zero licensing fees. |
+| **Frontend Framework** | **Vite + React + TypeScript** | High responsiveness, zero-install instant browser load, strict static typing, and environment-agnostic `VITE_API_BASE_URL` routing. |
+| **Map Rendering** | **React-Leaflet (`Leaflet.js`)** | Lightweight, open-source, uses standard OpenStreetMap tiles with pitch-black monochrome CSS inversion and chromatic transport paths. |
 | **Data Ingestion** | **Papaparse (Browser CSV Parser)** | Allows drag-and-drop of `warehouses.csv` and `stores.csv`, eliminating tedious manual coordinate entry. |
-| **Backend API** | **FastAPI (Python 3.12)** | Asynchronous, auto-generates OpenAPI documentation (`/docs`), seamless integration with Python graph algorithms. |
-| **Optimization Core** | **Custom Python Algorithms** | Implements Ford-Fulkerson, linked-list residual graphs, and Dijkstra from first principles without black-box third-party solvers. |
-| **Deployment Target** | **Vercel (UI) + Render / Fly.io (API)** | Accessible via public HTTPS URL on any desktop or mobile device. |
+| **Reverse Proxy & Edge** | **Nginx (`nginx:1.27-alpine`)** | Serves compiled Vite SPA assets from a multi-stage build, reverse-proxies `/api/*`, `/health`, and `/docs` to FastAPI, and writes JSON access logs + error logs. |
+| **Backend API** | **FastAPI (Python 3.12 + Uvicorn)** | Asynchronous, auto-generates OpenAPI documentation (`/docs`), seamless integration with Python graph algorithms, and exposes a live DB-backed `/health` endpoint. |
+| **Persistence Layer** | **PostgreSQL 16 (`psycopg`) + SQLite Fallback** | Uses PostgreSQL whenever `DATABASE_URL` is configured (Docker Compose, CI, managed Postgres), while keeping zero-config SQLite for fast local dev and unit tests. |
+| **Optimization Core** | **Custom Python Algorithms** | Implements Ford-Fulkerson circulation with bounds, linked-list residual graphs, and Dijkstra from first principles without black-box third-party solvers. |
+| **Deployment & Ops** | **Docker Compose + Ubuntu (`systemd`/`cron`) / Render** | Self-hostable on any Ubuntu WSL2 or Oracle/AWS Linux VM with automated health/log diagnostics (`ops/`), while remaining compatible with managed PaaS hosting. |
+| **Automated QA & CI** | **GitHub Actions + `ruff` + `pytest` + Playwright** | Gates every push and PR across linting, SQLite unit tests, live PostgreSQL integration tests, TypeScript builds, and full-stack Docker Compose Chromium E2E tests. |
 
 ---
 
@@ -251,18 +266,51 @@ store_id,name,latitude,longitude,product_id,requested_qty
 
 ---
 
-## 8. Open Architectural Questions for Hanif
+## 8. Self-Hosted Infrastructure, Linux Operations & CI/CD Architecture
 
-Before kicking off implementation of the visual web frontend and API endpoints, consider these three design decisions:
+To support production self-hosting on Linux alongside managed PaaS compatibility, ScenariGo ships a complete container, reverse-proxy, operations, and automated testing layer (see `ops/README.md` for the hands-on Ubuntu WSL2 / Cloud VM runbook).
 
-1. **Map Engine Choice**:
-   - *Option A (Recommended)*: **React-Leaflet** with standard OpenStreetMap tiles. Zero API keys, completely free, renders custom SVG markers and polyline flow paths with high performance.
-   - *Option B*: **Mapbox GL / MapLibre**. Provides slick vector maps and 3D terrain, but requires Mapbox API tokens and setup.
-2. **Road Distance Calculation**:
-   - *Option A (Deterministic Offline)*: Pre-computed distance matrix between Malaysia's 20 primary logistics hubs (instantaneous, zero external API dependencies, offline-first).
-   - *Option B (Live Routing)*: Integrated with Openrouteservice (ORS) or OSRM public API to fetch real driving road geometry.
-3. **Preset Case Studies**:
-   - Should we package the Bob Stationery scenario as the default built-in dataset so anyone opening the web app can click "Run Scenario" without uploading any files?
+### 8.1 Container Topology, Network Isolation & Resource Caps (`docker-compose.yml`)
+All production services run on an isolated Docker bridge network (`scenarigo_net`) with explicit memory limits (`<= 896 MB` combined ceiling, measured ~85 MiB idle/active on 16 GB hosts) and `json-file` log rotation (`max-size: 10m`, `max-file: 3`):
+
+| Service | Base Image | Network Exposure | Memory Cap | Healthcheck & Role |
+| :--- | :--- | :--- | :--- | :--- |
+| **`nginx`** | Multi-stage `node:20-alpine` -> `nginx:1.27-alpine` | Host `${NGINX_PORT:-8088}:80` (`80` on cloud VM) | `128m` | Serves static Vite SPA, reverse-proxies `/api/*`, `/health`, `/docs`, `/redoc`, `/openapi.json`; writes JSON access logs and error logs to `./logs/nginx/`. |
+| **`backend`** | `python:3.12-slim` (non-root `scenarigo` user) | Internal only (`expose: 8000`) | `512m` | Runs Uvicorn (`UVICORN_WORKERS=${UVICORN_WORKERS:-1}`) connected to PostgreSQL via `DATABASE_URL`; healthcheck probes `http://127.0.0.1:8000/health`. |
+| **`postgres`** | `postgres:16-alpine` | Internal only (`expose: 5432`) | `256m` | Persistent named volume `pgdata`, tuned with `shared_buffers=64MB`, `work_mem=4MB`, `max_connections=50`; healthcheck via `pg_isready`. |
+
+### 8.2 Dual-Driver Database & Live `/health` Contract
+- **Environment-Driven Persistence (`codebase/backend/app/db/database.py`)**:
+  - When `DATABASE_URL` starts with `postgresql://` or `postgres://`, connects via `psycopg` (`dict_row`, `connect_timeout=5`).
+  - When `DATABASE_URL` is unset, falls back cleanly to SQLite (`SCENARIGO_DB_PATH` or `scenarigo.db`) for local development and fast unit tests.
+  - Auto-initializes the `scenarios` table and idempotently seeds the 4 factory presets (`ON CONFLICT (scenario_id) DO NOTHING`).
+- **Live `/health` Probe (`codebase/backend/app/main.py`)**:
+  - Executes `SELECT 1` against the active backend.
+  - Returns HTTP `200` with `{"status": "ok", "database": {"backend": "postgresql" | "sqlite", "healthy": true}}` when reachable, or HTTP `503 Service Unavailable` with `"status": "degraded"` and the real database error string on failure.
+
+### 8.3 Linux Operations & Automated Diagnostics (`ops/`)
+- **`ops/healthcheck.sh`**: Strict Bash CLI probe (`set -euo pipefail`, LF-enforced via `.gitattributes`) checking `/health` HTTP status, response latency (ms), Docker container health states, and PostgreSQL `pg_isready`. Emits structured JSON to stdout (and optional JSONL log via `--output`) with POSIX exit codes (`0` = ok, `1` = degraded/down).
+- **`ops/parse_logs.py`**: Zero-dependency Python stdlib CLI parsing Nginx JSON access logs and standard Nginx error logs (`[error]`, `[crit]`, upstream `502`/`504` patterns) into automated JSON error summaries (`status_buckets`, `error_rate_pct`, `avg`/`p95`/`max` latency, `slow_request_count`, `top_failing_endpoints`, and `overall_health` badge `[OK]`/`[WARN]`/`[FAIL]`). Supports `--since-minutes` sliding windows and `--fail-on-5xx` exit gating.
+- **Service & Schedule Automation**:
+  - `ops/systemd/scenarigo.service`: Starts and stops the Docker Compose stack cleanly on Ubuntu boot/shutdown.
+  - `ops/systemd/scenarigo-healthcheck.{service,timer}`: Executes `ops/healthcheck.sh` every 5 minutes.
+  - `ops/systemd/scenarigo-logsummary.{service,timer}`: Executes `ops/parse_logs.py --since-minutes 60` hourly.
+  - `ops/crontab.example`: Equivalent `cron` schedule for hosts preferring `crontab`.
+
+### 8.4 Four-Job GitHub Actions CI Quality Gate (`.github/workflows/ci.yml`)
+Every pull request and push to `main` runs four automated verification jobs on `ubuntu-latest`:
+1. **`backend`**: `ruff check` + `ruff format --check` (covering `codebase/backend` and `ops/parse_logs.py`), `bash -n ops/healthcheck.sh`, and full `pytest` unit/benchmark/parser suite (SQLite mode).
+2. **`postgres-integration`**: Attaches a `postgres:16-alpine` service container and executes scenario CRUD, preset reset, `/health`, and ops parser tests against live PostgreSQL.
+3. **`frontend`**: Clean `npm ci` + TypeScript strict typecheck (`tsc -b`) and Vite production build (`vite build`).
+4. **`e2e-playwright`** (`needs: [backend, frontend]`): Builds and boots the full `docker compose` stack (`nginx` + `backend` + `postgres`), verifies `ops/healthcheck.sh` exits `0`, runs single-worker Chromium Playwright E2E tests (`codebase/frontend/e2e/scenarigo.spec.ts` covering proxy health/docs, dashboard load, 4-stage simulator + map + graph views, PostgreSQL persistence across `page.reload()`, and causal `[FAIL: INVENTORY DEFICIT]` tokens), and runs `ops/parse_logs.py --fail-on-5xx` against the live Nginx logs generated during the E2E session.
 
 ---
-*Specification Compiled & Structured for Technical Execution | ScenariGo Project — Department of Data Science & AI*
+
+## 9. Resolved Architectural Decisions (Historical Record)
+
+1. **Map Engine**: Adopted **React-Leaflet** with public OpenStreetMap tiles and monochrome CSS inversion (zero API keys, custom chromatic highway/maritime/air polylines).
+2. **Road & Maritime Network Geometry**: Adopted high-resolution offline-baked highway and deepwater maritime fairway polylines (`app/data/malaysia_network.py`) enforcing zero land intersection and port-approach snapping.
+3. **Built-In Preset Scenarios**: Packaged 4 persistent factory presets (`bob-stationery`, `deficit-sample`, `air-freight`, `tri-port`) with immutable baseline snapshots and one-click factory reset.
+
+---
+*Specification Compiled & Structured for Technical Execution | ScenariGo Project — Version 1.1*

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ScenariGo Hourly Nginx & API JSON Log Summary
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=scenarigo-logsummary.service
+
+[Install]
+WantedBy=timers.target

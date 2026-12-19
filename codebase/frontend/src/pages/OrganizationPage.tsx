@@ -597,7 +597,7 @@ export const OrganizationPage: React.FC<OrganizationPageProps> = ({
           {/* Preset Scenarios Switcher Grid */}
           <div className="space-y-3">
             <div className="text-xs uppercase tracking-wider text-neutral-400 font-bold">
-              Available Preset Scenarios (SQLite Persistent):
+              Available Preset Scenarios (Database Persistent):
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {scenariosList.map((sc) => {

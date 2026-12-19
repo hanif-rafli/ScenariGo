@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
-from app.db.database import init_db
+from app.db.database import check_db_health, init_db
 
 
 @asynccontextmanager
@@ -39,11 +40,21 @@ app.include_router(api_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["System"])
-def health_check() -> dict[str, str]:
+def health_check(response: Response) -> dict[str, Any]:
+    db_state = check_db_health()
+    if not db_state["healthy"]:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {
+            "status": "degraded",
+            "service": "ScenariGo Backend",
+            "version": "0.1.0",
+            "database": db_state,
+        }
     return {
         "status": "ok",
         "service": "ScenariGo Backend",
         "version": "0.1.0",
+        "database": db_state,
     }
 
 

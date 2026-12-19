@@ -1,0 +1,9 @@
+[Unit]
+Description=ScenariGo Hourly Nginx & API JSON Log Summary
+After=scenarigo.service
+
+[Service]
+Type=oneshot
+# Update WorkingDirectory and paths to match your Ubuntu server or WSL2 clone path
+WorkingDirectory=/opt/scenarigo
+ExecStart=/usr/bin/python3 /opt/scenarigo/ops/parse_logs.py --access-log /opt/scenarigo/logs/nginx/access.json.log --error-log /opt/scenarigo/logs/nginx/error.log --since-minutes 60 --output /opt/scenarigo/ops/reports/error-summary.json

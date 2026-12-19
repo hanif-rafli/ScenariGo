@@ -1,0 +1,9 @@
+[Unit]
+Description=ScenariGo Health-Check Diagnostic Probe
+After=scenarigo.service
+
+[Service]
+Type=oneshot
+# Update WorkingDirectory and script paths to match your Ubuntu server or WSL2 clone path
+WorkingDirectory=/opt/scenarigo
+ExecStart=/usr/bin/bash /opt/scenarigo/ops/healthcheck.sh --output /opt/scenarigo/ops/reports/healthcheck.jsonl

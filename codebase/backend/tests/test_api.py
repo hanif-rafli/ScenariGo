@@ -9,6 +9,25 @@ def test_health_check(client: TestClient):
     data = response.json()
     assert data["status"] == "ok"
     assert "ScenariGo Backend" in data["service"]
+    assert data["database"]["healthy"] is True
+    assert data["database"]["backend"] in {"sqlite", "postgresql"}
+
+
+def test_health_check_returns_503_when_db_unhealthy(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        "app.main.check_db_health",
+        lambda: {
+            "backend": "postgresql",
+            "healthy": False,
+            "error": "connection refused",
+        },
+    )
+    response = client.get("/health")
+    assert response.status_code == 503
+    data = response.json()
+    assert data["status"] == "degraded"
+    assert data["database"]["healthy"] is False
+    assert data["database"]["backend"] == "postgresql"
 
 
 def test_root_endpoint(client: TestClient):

@@ -72,3 +72,9 @@ start-agy.bat
 
 # Local Exploratory Research & Prototypes
 research/
+
+# Runtime Logs, Ops Reports & Playwright Artifacts
+logs/
+ops/reports/
+codebase/frontend/playwright-report/
+codebase/frontend/test-results/
