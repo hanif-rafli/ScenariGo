@@ -1,4 +1,5 @@
 import React from 'react';
+import { API_BASE_URL } from '../services/api';
 
 export type AppView = 'dashboard' | 'simulator' | 'graph' | 'organization';
 
@@ -97,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="h-4 w-px bg-neutral-800" />
 
         <a
-          href="http://localhost:8000/docs"
+          href={`${API_BASE_URL}/docs`}
           target="_blank"
           rel="noreferrer"
           className="px-3 py-1 bg-neutral-950 hover:bg-white hover:text-black text-xs text-white border border-neutral-800 transition-colors uppercase font-bold rounded-none"

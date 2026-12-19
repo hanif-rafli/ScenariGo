@@ -1,0 +1,6 @@
+# Enforce LF line endings for Linux shell scripts, systemd units, and server configs
+*.sh text eol=lf
+ops/systemd/* text eol=lf
+ops/crontab.example text eol=lf
+infra/nginx/*.conf text eol=lf
+infra/*.Dockerfile text eol=lf

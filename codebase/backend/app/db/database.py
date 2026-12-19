@@ -1,10 +1,24 @@
-"""SQLite Database Persistence Layer for ScenariGo Scenarios & Master Data."""
+"""Database Persistence Layer for ScenariGo Scenarios & Master Data.
+
+Supports PostgreSQL when DATABASE_URL is configured (postgresql:// or postgres://),
+with SQLite as a zero-configuration fallback for local development and unit tests.
+"""
+
+from __future__ import annotations
 
 import json
 import os
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - optional only if psycopg is uninstalled
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
 
 from app.data.presets import (
     get_air_freight_preset,
@@ -13,6 +27,25 @@ from app.data.presets import (
     get_tri_port_preset,
 )
 from app.models.responses import ScenarioSummary, SimulationRequest
+
+POSTGRES_SCHEMES: tuple[str, ...] = ("postgresql://", "postgres://")
+
+
+def get_database_url() -> str | None:
+    """Returns configured DATABASE_URL if set and non-empty."""
+    raw = os.getenv("DATABASE_URL", "").strip()
+    return raw or None
+
+
+def is_postgres() -> bool:
+    """Returns True when DATABASE_URL targets PostgreSQL."""
+    db_url = get_database_url()
+    return bool(db_url and db_url.startswith(POSTGRES_SCHEMES))
+
+
+def get_db_backend_name() -> str:
+    """Returns the active database backend identifier ('postgresql' or 'sqlite')."""
+    return "postgresql" if is_postgres() else "sqlite"
 
 
 def get_db_path() -> str:
@@ -24,8 +57,33 @@ def get_db_path() -> str:
     return str(backend_dir / "scenarigo.db")
 
 
-def get_connection() -> sqlite3.Connection:
-    """Creates a new SQLite connection with foreign keys and dict-like row factory."""
+def _adapt_sql(sql: str) -> str:
+    """Converts SQLite '?' parameter placeholders to PostgreSQL '%s' when active."""
+    if is_postgres():
+        return sql.replace("?", "%s")
+    return sql
+
+
+def _execute(conn: Any, sql: str, params: tuple[Any, ...] | None = None) -> Any:
+    """Executes parameterized SQL across either sqlite3 or psycopg connections."""
+    adapted = _adapt_sql(sql)
+    if params is None:
+        return conn.execute(adapted)
+    return conn.execute(adapted, params)
+
+
+def get_connection() -> Any:
+    """Creates a new PostgreSQL or SQLite connection with dict-like row access."""
+    if is_postgres():
+        if psycopg is None or dict_row is None:
+            raise RuntimeError(
+                "DATABASE_URL targets PostgreSQL, but 'psycopg' is not installed. "
+                "Install dependencies from codebase/backend/requirements.txt."
+            )
+        db_url = get_database_url()
+        assert db_url is not None
+        return psycopg.connect(db_url, row_factory=dict_row, connect_timeout=5)
+
     db_path = get_db_path()
     # Support in-memory databases for tests (e.g. ":memory:")
     conn = sqlite3.connect(db_path)
@@ -34,12 +92,37 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def check_db_health() -> dict[str, Any]:
+    """Executes a live SELECT 1 probe against the active database backend."""
+    backend = get_db_backend_name()
+    db_errors: tuple[type[BaseException], ...] = (sqlite3.Error, OSError, RuntimeError)
+    if psycopg is not None:
+        db_errors = (*db_errors, psycopg.Error)
+
+    conn: Any = None
+    try:
+        conn = get_connection()
+        row = _execute(conn, "SELECT 1 AS ok").fetchone()
+        is_ok = bool(row is not None and row["ok"] == 1)
+        return {"backend": backend, "healthy": is_ok}
+    except db_errors as exc:
+        return {
+            "backend": backend,
+            "healthy": False,
+            "error": str(exc),
+        }
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def init_db() -> None:
     """Initializes schema and seeds baseline presets if not present."""
     conn = get_connection()
     try:
         with conn:
-            conn.execute(
+            _execute(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS scenarios (
                     scenario_id TEXT PRIMARY KEY,
@@ -51,11 +134,11 @@ def init_db() -> None:
                     baseline_json TEXT,
                     updated_at TEXT NOT NULL
                 )
-                """
+                """,
             )
 
             # Check if presets need to be seeded
-            cursor = conn.execute("SELECT scenario_id FROM scenarios WHERE is_preset = 1")
+            cursor = _execute(conn, "SELECT scenario_id FROM scenarios WHERE is_preset = 1")
             existing_presets = {row["scenario_id"] for row in cursor.fetchall()}
 
             presets_to_seed = [
@@ -68,9 +151,10 @@ def init_db() -> None:
             now_iso = datetime.now(UTC).isoformat()
 
             # If no active scenario exists at all, make the first one active
-            active_count = conn.execute(
-                "SELECT COUNT(*) as c FROM scenarios WHERE is_active = 1"
-            ).fetchone()["c"]
+            active_row = _execute(
+                conn, "SELECT COUNT(*) AS c FROM scenarios WHERE is_active = 1"
+            ).fetchone()
+            active_count = int(active_row["c"]) if active_row is not None else 0
 
             for pid, preset_obj, default_active in presets_to_seed:
                 if pid not in existing_presets:
@@ -80,12 +164,14 @@ def init_db() -> None:
                     raw_json = json.dumps(preset_obj.model_dump())
                     is_active = 1 if (active_count == 0 and default_active) else 0
 
-                    conn.execute(
+                    _execute(
+                        conn,
                         """
                         INSERT INTO scenarios (
                             scenario_id, scenario_name, is_preset, is_modified, is_active,
                             current_json, baseline_json, updated_at
                         ) VALUES (?, ?, 1, 0, ?, ?, ?, ?)
+                        ON CONFLICT (scenario_id) DO NOTHING
                         """,
                         (pid, preset_obj.scenario_name, is_active, raw_json, raw_json, now_iso),
                     )
@@ -100,12 +186,13 @@ def list_scenarios() -> list[ScenarioSummary]:
     init_db()
     conn = get_connection()
     try:
-        cursor = conn.execute(
+        cursor = _execute(
+            conn,
             """
             SELECT scenario_id, scenario_name, is_preset, is_modified, is_active, current_json, updated_at
             FROM scenarios
             ORDER BY is_active DESC, is_preset DESC, updated_at DESC
-            """
+            """,
         )
         summaries: list[ScenarioSummary] = []
         for row in cursor.fetchall():
@@ -140,7 +227,8 @@ def get_scenario(scenario_id: str) -> SimulationRequest | None:
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT current_json, is_preset, is_modified FROM scenarios WHERE scenario_id = ?",
             (scenario_id,),
         ).fetchone()
@@ -161,8 +249,9 @@ def get_active_scenario() -> SimulationRequest:
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute(
-            "SELECT scenario_id, current_json, is_preset, is_modified FROM scenarios WHERE is_active = 1 LIMIT 1"
+        row = _execute(
+            conn,
+            "SELECT scenario_id, current_json, is_preset, is_modified FROM scenarios WHERE is_active = 1 LIMIT 1",
         ).fetchone()
         if row:
             data = json.loads(row["current_json"])
@@ -192,8 +281,9 @@ def create_scenario(scenario: SimulationRequest) -> SimulationRequest:
 
         with conn:
             # Set all other scenarios inactive
-            conn.execute("UPDATE scenarios SET is_active = 0")
-            conn.execute(
+            _execute(conn, "UPDATE scenarios SET is_active = 0")
+            _execute(
+                conn,
                 """
                 INSERT INTO scenarios (
                     scenario_id, scenario_name, is_preset, is_modified, is_active,
@@ -212,7 +302,8 @@ def update_scenario(scenario_id: str, updated: SimulationRequest) -> SimulationR
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT is_preset, baseline_json FROM scenarios WHERE scenario_id = ?",
             (scenario_id,),
         ).fetchone()
@@ -228,7 +319,8 @@ def update_scenario(scenario_id: str, updated: SimulationRequest) -> SimulationR
         now_iso = datetime.now(UTC).isoformat()
 
         with conn:
-            conn.execute(
+            _execute(
+                conn,
                 """
                 UPDATE scenarios
                 SET scenario_name = ?,
@@ -250,8 +342,12 @@ def activate_scenario(scenario_id: str) -> SimulationRequest:
     conn = get_connection()
     try:
         with conn:
-            conn.execute("UPDATE scenarios SET is_active = 0")
-            conn.execute("UPDATE scenarios SET is_active = 1 WHERE scenario_id = ?", (scenario_id,))
+            _execute(conn, "UPDATE scenarios SET is_active = 0")
+            _execute(
+                conn,
+                "UPDATE scenarios SET is_active = 1 WHERE scenario_id = ?",
+                (scenario_id,),
+            )
         scen = get_scenario(scenario_id)
         if not scen:
             raise ValueError(f"Scenario '{scenario_id}' not found.")
@@ -265,7 +361,8 @@ def reset_preset_scenario(scenario_id: str) -> SimulationRequest:
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT baseline_json, is_preset FROM scenarios WHERE scenario_id = ?",
             (scenario_id,),
         ).fetchone()
@@ -277,7 +374,8 @@ def reset_preset_scenario(scenario_id: str) -> SimulationRequest:
         baseline = row["baseline_json"]
         now_iso = datetime.now(UTC).isoformat()
         with conn:
-            conn.execute(
+            _execute(
+                conn,
                 """
                 UPDATE scenarios
                 SET current_json = baseline_json,
@@ -302,7 +400,8 @@ def delete_scenario(scenario_id: str) -> bool:
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT is_preset, is_active FROM scenarios WHERE scenario_id = ?",
             (scenario_id,),
         ).fetchone()
@@ -314,11 +413,12 @@ def delete_scenario(scenario_id: str) -> bool:
         was_active = bool(row["is_active"])
 
         with conn:
-            conn.execute("DELETE FROM scenarios WHERE scenario_id = ?", (scenario_id,))
+            _execute(conn, "DELETE FROM scenarios WHERE scenario_id = ?", (scenario_id,))
             if was_active:
                 # Fall back to activating Bob's stationery
-                conn.execute(
-                    "UPDATE scenarios SET is_active = 1 WHERE scenario_id = 'bob-stationery'"
+                _execute(
+                    conn,
+                    "UPDATE scenarios SET is_active = 1 WHERE scenario_id = 'bob-stationery'",
                 )
         return True
     finally:

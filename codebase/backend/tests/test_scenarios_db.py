@@ -1,11 +1,11 @@
-"""Unit tests for SQLite Scenario & Master Data Persistence Layer."""
+"""Unit and integration tests for Scenario & Master Data Persistence Layer (SQLite & PostgreSQL)."""
 
 import os
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db.database import init_db
+from app.db.database import get_connection, init_db, is_postgres
 from app.main import app
 from app.models.entities import ProductItem, Store, Warehouse
 from app.models.responses import SimulationRequest
@@ -13,7 +13,18 @@ from app.models.responses import SimulationRequest
 
 @pytest.fixture(autouse=True)
 def setup_test_db(tmp_path):
-    """Configures a clean isolated SQLite database per test function."""
+    """Configures a clean isolated database (PostgreSQL when DATABASE_URL is set, else SQLite)."""
+    if is_postgres():
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute("DROP TABLE IF EXISTS scenarios")
+        finally:
+            conn.close()
+        init_db()
+        yield
+        return
+
     db_file = tmp_path / "test_scenarigo.db"
     os.environ["SCENARIGO_DB_PATH"] = str(db_file)
     init_db()

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run ScenariGo Health-Check Probe every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=scenarigo-healthcheck.service
+
+[Install]
+WantedBy=timers.target
