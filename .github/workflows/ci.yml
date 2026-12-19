@@ -50,6 +50,10 @@ jobs:
         run: |
           pytest -v
 
+      - name: Run CLI headless smoke check
+        run: |
+          python -m app.cli simulate --scenario bob-stationery
+
   postgres-integration:
     name: PostgreSQL Persistence Integration Tests
     runs-on: ubuntu-latest
